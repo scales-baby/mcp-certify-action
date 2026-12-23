@@ -1,0 +1,51 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm test
+
+  self-test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: A good server passes
+        id: good
+        uses: ./
+        with:
+          url: https://nest.scales.baby
+      - name: A server that does not answer fails
+        id: bad
+        continue-on-error: true
+        uses: ./
+        with:
+          url: http://localhost:9/mcp
+          post-summary: false
+      - name: Check both results
+        shell: bash
+        env:
+          GOOD: ${{ toJSON(steps.good) }}
+          BAD: ${{ toJSON(steps.bad) }}
+        run: |
+          echo "$GOOD" | jq -e '.outcome == "success" and .outputs.status == "pass" and (.outputs.score | tonumber) >= 80 and (.outputs.passed | tonumber) > 0 and .outputs.failed == "0"'
+          echo "$BAD" | jq -e '.outcome == "failure" and .outputs.status == "fail" and .outputs.score == "0" and .outputs.failed == "1"'

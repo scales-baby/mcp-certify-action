@@ -1,0 +1,35 @@
+name: MCP Certify
+description: Check your remote MCP server against the Claude Connectors Directory requirements on every PR and deploy.
+author: scales-baby
+branding:
+  icon: check-circle
+  color: green
+inputs:
+  url:
+    description: Your remote MCP server, for example https://mcp.example.com/mcp
+    required: true
+  fail-on-warn:
+    description: Also fail the job on warnings.
+    default: "false"
+  min-score:
+    description: Fail the job when the score is below this number, from 0 to 100.
+    default: "80"
+  post-summary:
+    description: Write a results table to the job summary.
+    default: "true"
+outputs:
+  score:
+    description: 0 to 100, over the checks that ran. A pass counts in full and a warning counts as half.
+  status:
+    description: pass, fail, or error when the check could not run.
+  passed:
+    description: Number of checks that passed.
+  failed:
+    description: Number of checks that failed.
+  warnings:
+    description: Number of checks with a warning.
+  blocked:
+    description: Number of checks that could not run, for example because they need sign-in.
+runs:
+  using: node24
+  main: src/index.js
