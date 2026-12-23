@@ -1,5 +1,5 @@
 name: MCP Certify
-description: Check your remote MCP server against the Claude Connectors Directory requirements on every PR and deploy.
+description: Check your remote MCP server's OAuth and tools on every PR. Get a job summary, a README badge and a PR comment.
 author: scales-baby
 branding:
   icon: check-circle
@@ -15,8 +15,14 @@ inputs:
     description: Fail the job when the score is below this number, from 0 to 100.
     default: "80"
   post-summary:
-    description: Write a results table to the job summary.
+    description: Write the results and a README badge to the job summary.
     default: "true"
+  comment-on-pr:
+    description: Keep one comment with the results on the pull request. The job needs the pull-requests write permission.
+    default: "false"
+  github-token:
+    description: Used only for the comment. The job's own token is enough.
+    default: ${{ github.token }}
 outputs:
   score:
     description: 0 to 100, over the checks that ran. A pass counts in full and a warning counts as half.

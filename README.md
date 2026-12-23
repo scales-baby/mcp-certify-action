@@ -17,9 +17,16 @@ jobs:
       - { uses: scales-baby/mcp-certify-action@v1, with: { url: "https://your-mcp.example.com/mcp" } }
 ```
 
-The job fails if any check fails. The job summary shows each result with a link to the rule behind it.
+The job fails if any check fails. The job summary shows:
 
-To debug one server without CI, use the [free checker in your browser](https://nest.scales.baby/mcp-checker). It runs a shorter set of checks, so its score can differ.
+- your OAuth discovery results in one table, each with a link to the rule behind it
+- anything else that failed or needs a look
+- a badge you can copy into your README
+- a link that opens your server in the [free Nest checker](https://nest.scales.baby/mcp-checker/)
+
+You can also get the same report [as a comment on the pull request](#comment-on-the-pull-request).
+
+To debug one server without CI, use the [free checker in your browser](https://nest.scales.baby/mcp-checker/). It runs a shorter set of checks, so its score can differ.
 
 ## Inputs
 
@@ -28,7 +35,9 @@ To debug one server without CI, use the [free checker in your browser](https://n
 | `url` | required | Your remote MCP server |
 | `fail-on-warn` | `false` | Also fails the job on warnings |
 | `min-score` | `80` | Fails the job when the score is below this number, from 0 to 100 |
-| `post-summary` | `true` | Writes the results table to the job summary |
+| `post-summary` | `true` | Writes the results and a README badge to the job summary |
+| `comment-on-pr` | `false` | Keeps one comment with the results on the pull request |
+| `github-token` | the job's own token | Used only for that comment |
 
 ## Outputs
 
@@ -42,6 +51,35 @@ To debug one server without CI, use the [free checker in your browser](https://n
 | `blocked` | Checks that could not run, for example because they need sign-in |
 
 A failed check always fails the job, even when the score is above `min-score`. To see results without failing the job, add `continue-on-error: true` to the step.
+
+## Comment on the pull request
+
+This is off by default because it needs permission to write. To turn it on, give the job `pull-requests: write` and set `comment-on-pr`:
+
+```yaml
+on: [push, pull_request]
+jobs:
+  mcp:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: scales-baby/mcp-certify-action@v1
+        with:
+          url: https://your-mcp.example.com/mcp
+          comment-on-pr: true
+```
+
+The first run adds a comment and later runs update it, so a pull request never fills up with old results. If you use the action in more than one step, each step keeps its own comment. Jobs in a matrix share one, and so do two calls to the same reusable workflow or composite action. Turn it on for only one of those.
+
+GitHub gives pull requests from forks a read-only token. Those runs show a warning instead of a comment, and the result of the check stays the same.
+
+### What it keeps private
+
+The summary, the comment and what the action logs leave out your tokens, and any part of the address that could be a key: the query and long random parts of the path. The checker link then opens without an address. This cannot catch every kind of secret, so leave the comment off if your server's address is private.
+
+GitHub itself prints the inputs of every step in the log. If your address holds a key, store the whole address as a secret and use `url: ${{ secrets.MCP_URL }}`, so GitHub masks it.
 
 ## Check the code in a pull request
 
@@ -98,13 +136,19 @@ A few checks need a browser, such as whether a wrong PKCE verifier is refused. B
 
 ## Add the badge
 
-This one follows your latest run. Replace `OWNER/REPO`, and `main` if your default branch has another name:
+Each job summary with a score above 0 has a badge, ready to copy:
 
 ```markdown
-[![MCP Checked via nest.scales.baby/mcp-checker](https://img.shields.io/github/actions/workflow/status/OWNER/REPO/mcp.yml?branch=main&label=MCP%20Checked%20via%20nest.scales.baby%2Fmcp-checker)](https://nest.scales.baby/mcp-checker)
+[![Nest MCP Checker: 100/100](https://nest.scales.baby/api/mcp-badge?score=100)](https://nest.scales.baby/mcp-checker/?url=https%3A%2F%2Fyour-mcp.example.com%2Fmcp)
 ```
 
-[![MCP Checked via nest.scales.baby/mcp-checker](https://img.shields.io/github/actions/workflow/status/scales-baby/mcp-certify-action/ci.yml?branch=main&label=MCP%20Checked%20via%20nest.scales.baby%2Fmcp-checker)](https://nest.scales.baby/mcp-checker)
+It keeps that score until you change it. The next one follows your latest run on your default branch instead, so your workflow has to run on `push` too. Replace `OWNER/REPO`, and `main` if your default branch has another name:
+
+```markdown
+[![MCP Checked via nest.scales.baby/mcp-checker](https://img.shields.io/github/actions/workflow/status/OWNER/REPO/mcp.yml?branch=main&label=MCP%20Checked%20via%20nest.scales.baby%2Fmcp-checker)](https://nest.scales.baby/mcp-checker/)
+```
+
+[![MCP Checked via nest.scales.baby/mcp-checker](https://img.shields.io/github/actions/workflow/status/scales-baby/mcp-certify-action/ci.yml?branch=main&label=MCP%20Checked%20via%20nest.scales.baby%2Fmcp-checker)](https://nest.scales.baby/mcp-checker/)
 
 ## What it does to your server
 
@@ -116,7 +160,9 @@ Only run it against servers you are allowed to test.
 
 ## How it works
 
-The action has no dependencies and no build step. It downloads [mcp-connector-certifier](https://github.com/scales-baby/mcp-connector-certifier) v1.0.0 from its GitHub release, stops if the file does not match a pinned SHA-256, then runs it. There is no telemetry.
+The action has no dependencies and no build step. It downloads [mcp-connector-certifier](https://github.com/scales-baby/mcp-connector-certifier) v1.1.0 from its GitHub release, stops if the file does not match a pinned SHA-256, then runs it. There is no telemetry.
+
+The badge image loads from `nest.scales.baby` and sends only the score. The checker link holds your server's address, which reaches Nest when someone opens it.
 
 `@v1` moves with each 1.x release. For a version that never changes, pin a full commit SHA.
 

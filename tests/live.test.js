@@ -24,5 +24,15 @@ test("https://nest.scales.baby passes", (t) => {
   assert.deepEqual([outputs.passed, outputs.blocked], [passed, blocked]);
   const table = readFileSync(summary, "utf8");
   assert.equal(table.match(/^\| ✅ Pass \|/gm).length, Number(passed));
-  assert.ok(table.includes("https://nest.scales.baby/mcp-checker#"));
+  assert.ok(table.includes("### OAuth discovery\n\n| Result |"));
+  assert.ok(table.includes("```markdown\n[![Nest MCP Checker: 100/100](https://nest.scales.baby/api/mcp-badge?score=100)](https://nest.scales.baby/mcp-checker/?url=https%3A%2F%2Fnest.scales.baby%2Fmcp)\n```"));
+});
+
+test("the badge and the checker link in the report work", async () => {
+  const badge = await fetch("https://nest.scales.baby/api/mcp-badge?score=88");
+  assert.equal(badge.status, 200);
+  assert.match(badge.headers.get("content-type"), /^image\/svg\+xml/);
+  assert.match(await badge.text(), /88 out of 100/);
+  const page = await fetch("https://nest.scales.baby/mcp-checker/?url=https%3A%2F%2Fnest.scales.baby", { redirect: "manual" });
+  assert.equal(page.status, 200);
 });

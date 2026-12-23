@@ -1,4 +1,4 @@
-// A small MCP server with no sign-in that meets the requirements. Tests break one thing at a time.
+// A small MCP server that meets the requirements. Tests break one thing at a time. With `oauth`, every call needs sign-in.
 import { createServer } from "node:http";
 
 const page = (title, body) => `<!doctype html><html lang="en"><head><title>${title}</title></head><body><h1>${title}</h1>${body}</body></html>`;
@@ -18,7 +18,7 @@ const PAGES = {
   ),
 };
 
-export async function startServer({ change = () => {} } = {}) {
+export async function startServer({ change = () => {}, oauth } = {}) {
   const tool = {
     name: "list_harbours",
     title: "List harbours",
@@ -41,6 +41,25 @@ export async function startServer({ change = () => {} } = {}) {
   const server = createServer(async (req, res) => {
     const send = (status, type, body) => res.writeHead(status, { "content-type": type }).end(body);
     const { pathname } = new URL(req.url, "http://localhost");
+    if (oauth) {
+      const origin = `http://${req.headers.host}`;
+      const metadata = {
+        "/.well-known/oauth-protected-resource/mcp": { resource: `${origin}/mcp`, authorization_servers: [origin] },
+        "/.well-known/oauth-authorization-server": {
+          issuer: origin,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/token`,
+          registration_endpoint: `${origin}/register`,
+          response_types_supported: ["code"],
+          grant_types_supported: ["authorization_code", "refresh_token"],
+          token_endpoint_auth_methods_supported: ["none"],
+          code_challenge_methods_supported: ["S256"],
+          ...oauth,
+        },
+      }[pathname];
+      if (metadata) return send(200, "application/json", JSON.stringify(metadata));
+      if (pathname === "/mcp") return res.writeHead(401, { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` }).end();
+    }
     if (pathname !== "/mcp") return PAGES[pathname] ? send(200, "text/html", PAGES[pathname]) : send(404, "text/plain", "Not found");
     if (req.method !== "POST") return res.writeHead(405, { allow: "POST" }).end();
     let text = "";

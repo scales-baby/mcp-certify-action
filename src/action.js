@@ -4,12 +4,14 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { postComment } from "./comment.js";
+import { hider, privateParts } from "./private.js";
 
 const CERTIFIER = "https://github.com/scales-baby/mcp-connector-certifier";
-const RELEASE = `${CERTIFIER}/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz`;
-const RELEASE_SHA256 = "495f7de7dd84e76c0850708e9095c059c056adf3b3477115120dafcec91950ce";
-const CHECKER = "https://nest.scales.baby/mcp-checker";
-const MORE_CHECKS = "https://github.com/scales-baby/mcp-certify-action#check-your-tools-too";
+const RELEASE = { version: "1.1.0", sha256: "a72f0db9febc32e38c0f2bff010c3302d04a534a1e8c65588098586aca49c243" };
+const NEST = "https://nest.scales.baby";
+const CHECKER = `${NEST}/mcp-checker/`;
+const README = "https://github.com/scales-baby/mcp-certify-action";
 
 // ---------- inputs ----------
 
@@ -24,12 +26,19 @@ export function readInputs(env) {
   if (!url) throw new Error("url is required, for example https://mcp.example.com/mcp");
   const minScore = get("min-score", "80");
   if (!/^\d{1,3}$/.test(minScore) || Number(minScore) > 100) throw new Error("min-score must be a whole number from 0 to 100.");
-  return { url, failOnWarn: flag("fail-on-warn", "false"), minScore: Number(minScore), postSummary: flag("post-summary", "true") };
+  return {
+    url,
+    failOnWarn: flag("fail-on-warn", "false"),
+    minScore: Number(minScore),
+    postSummary: flag("post-summary", "true"),
+    commentOnPr: flag("comment-on-pr", "false"),
+    githubToken: get("github-token"),
+  };
 }
 
 // ---------- certifier ----------
 
-export function verify(bytes, sha256 = RELEASE_SHA256) {
+export function verify(bytes, sha256 = RELEASE.sha256) {
   if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw new Error("The certifier download does not match its pinned SHA-256, so it was not run.");
   return bytes;
 }
@@ -47,8 +56,8 @@ async function download(url, tries = 3) {
   }
 }
 
-export async function loadCertifier(temp = tmpdir()) {
-  const bytes = verify(await download(RELEASE));
+export async function loadCertifier(temp = tmpdir(), { version, sha256 } = RELEASE) {
+  const bytes = verify(await download(`${CERTIFIER}/releases/download/v${version}/mcp-connector-certifier-${version}.tgz`), sha256);
   const dir = mkdtempSync(join(temp, "mcp-certify-"));
   try {
     writeFileSync(join(dir, "certifier.tgz"), bytes);
@@ -78,48 +87,74 @@ export function judge(report, { failOnWarn, minScore }) {
   return { score, status: reasons.length ? "fail" : "pass", passed, failed, warnings, blocked, reasons };
 }
 
-// ---------- job summary ----------
+// ---------- report ----------
 
-// Details can quote the server. Entities keep that text from turning into Markdown or HTML.
+// Details can quote the server. Entities keep that text from turning into Markdown, HTML, links or mentions.
 const plain = (text) =>
   String(text)
     .replace(/\s+/g, " ")
     .slice(0, 800)
-    .replace(/[\\`*_{}[\]<>()#+!|~&$:@]/g, (c) => `&#${c.charCodeAt(0)};`);
+    .replace(/[\\`*_{}[\]<>()#+!|~&$:@]|(?<=www)\./gi, (c) => `&#${c.charCodeAt(0)};`)
+    // GitHub looks for @names, emails and issues after it decodes entities. An invisible joiner stops that.
+    .replace(/&#(?:35|64);|\/(?=(?:issues|pull|discussions)\/\d)/gi, "$&&#8288;");
 
-// The checker page fills in the address after the "#", which browsers never send to a server.
-function checkerLink(endpoint) {
-  if (!endpoint.startsWith("https://")) return CHECKER;
-  return `${CHECKER}#${encodeURIComponent(endpoint).replace(/[()]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`;
+// Opens the checker with the address filled in. An address that is local or may hold a secret is left out.
+export function checkerLink({ endpoint, local }) {
+  if (local || !endpoint.startsWith("https://") || endpoint.length > 2_000 || privateParts(endpoint).length) return CHECKER;
+  return `${CHECKER}?url=${encodeURIComponent(endpoint).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }
 
-const ROWS = [
-  ["fail", "❌ Fail"],
-  ["warn", "⚠️ Warn"],
-  ["pass", "✅ Pass"],
-];
+// The same five signals as the certifier's --summary.
+const DISCOVERY = ["oauth.challenge", "oauth.resource_metadata", "oauth.server_metadata", "oauth.pkce_advertised", "oauth.registration"];
+const LABELS = { fail: "❌ Fail", warn: "⚠️ Warn", pass: "✅ Pass", blocked: "➖ Not run", na: "➖ Not needed" };
 
-export function summarize(report, result) {
-  const lines = [
-    `## ${result.status === "pass" ? "✅ MCP check passed" : "❌ MCP check failed"}: ${result.score}/100`,
-    "",
-    `Server: ${plain(report.endpoint)}`,
-    "",
-  ];
+const table = (results) => [
+  "| Result | Check | Details |",
+  "| --- | --- | --- |",
+  ...results.map((r) => `| ${LABELS[r.status]} | ${plain(r.title)} | ${r.status === "pass" ? "" : `${plain(r.detail)} `}[Rule](${r.source}) |`),
+];
+const folded = (title, lines) => ["", `<details><summary>${title}</summary>`, "", ...lines, "", "</details>"];
+
+// Text is hidden before it is escaped, because escaping changes how a secret looks.
+export function summarize(report, result, { short = false, hide = hider(privateParts(report.endpoint)) } = {}) {
+  // The certifier names its own command line option here, which this action always sets.
+  const detail = (r) => hide(r.detail).replace("Skipped because of --no-register", "This action never registers OAuth clients.");
+  const results = report.results.map((r) => ({ ...r, title: hide(r.title), detail: detail(r) }));
+  const link = checkerLink(report);
+  const lines = [`## ${result.status === "pass" ? "✅ MCP check passed" : "❌ MCP check failed"}: ${result.score}/100`, "", `Server: ${plain(hide(report.endpoint))}`, ""];
   if (result.reasons.length) lines.push(`Why it failed: ${result.reasons.join(", ")}.`, "");
   lines.push(`${result.passed} passed, ${result.failed} failed, ${count(result.warnings, "warning")}.`);
   if (result.blocked) lines.push(`${count(result.blocked, "check")} could not run and ${result.blocked === 1 ? "is" : "are"} not in the score.`);
-  lines.push("", "| Result | Check | Details |", "| --- | --- | --- |");
-  for (const [status, label] of ROWS)
-    for (const r of report.results.filter((r) => r.status === status)) lines.push(`| ${label} | ${plain(r.title)} | ${status === "pass" ? "" : `${plain(r.detail)} `}[Rule](${r.source}) |`);
-  if (result.blocked) {
-    const why = new Map();
-    for (const r of report.results) if (r.status === "blocked") why.set(r.detail, (why.get(r.detail) ?? 0) + 1);
-    lines.push("", `<details><summary>${count(result.blocked, "check")} could not run</summary>`, "");
-    for (const [detail, n] of why) lines.push(`- ${count(n, "check")}: ${plain(detail)}`);
-    lines.push("", `[How to run more of them](${MORE_CHECKS})`, "", "</details>");
+  lines.push("", `**[Open this server in the free Nest checker](${link})**`);
+
+  const discovery = results.filter((r) => DISCOVERY.includes(r.id));
+  if (discovery.length) {
+    lines.push("", "### OAuth discovery", "");
+    if (discovery.every((r) => r.status === "na")) lines.push("This server answers without sign-in, so it needs no OAuth discovery.");
+    else lines.push(...table(discovery));
   }
-  lines.push("", `[Debug this server in your browser](${checkerLink(report.endpoint)}) or [see what every check means](${CERTIFIER}#every-check).`, "");
+
+  const others = results.filter((r) => !DISCOVERY.includes(r.id));
+  const problems = ["fail", "warn"].flatMap((status) => others.filter((r) => r.status === status));
+  const passes = others.filter((r) => r.status === "pass");
+  if (short) lines.push("", "The other checks do not fit in a comment. The run lists them all.");
+  else {
+    if (problems.length) lines.push("", "### Other problems", "", ...table(problems));
+    if (passes.length) lines.push(...folded(`${count(passes.length, "other check")} passed`, table(passes)));
+    if (result.blocked) {
+      const why = new Map();
+      for (const r of results) if (r.status === "blocked") why.set(r.detail, (why.get(r.detail) ?? 0) + 1);
+      const reasons = [...why].map(([detail, n]) => `- ${count(n, "check")}: ${plain(detail)}`);
+      lines.push(...folded(`${count(result.blocked, "check")} could not run`, [...reasons, "", `[How to run more of them](${README}#check-your-tools-too)`]));
+    }
+  }
+
+  // Nobody wants a badge that says 0.
+  if (result.score > 0) {
+    const badge = `[![Nest MCP Checker: ${result.score}/100](${NEST}/api/mcp-badge?score=${result.score})](${link})`;
+    lines.push("", "### Badge for your README", "", badge, "", "```markdown", badge, "```", "", `It keeps this score until you change it. [Use one that follows your latest run](${README}#add-the-badge).`);
+  }
+  lines.push("", `[See what every check means](${CERTIFIER}#every-check)`, "");
   return lines.join("\n");
 }
 
@@ -127,7 +162,7 @@ const summarizeError = (message) => `## ❌ MCP check could not run\n\n${plain(m
 
 // ---------- run ----------
 
-const annotate = (message) => `::error title=MCP check::${message.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`;
+const annotate = (level, message) => `::${level} title=MCP check::${message.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`;
 
 function publish(env, { score, status, passed, failed, warnings, blocked }, summary) {
   const outputs = { score, status, passed, failed, warnings, blocked };
@@ -136,11 +171,19 @@ function publish(env, { score, status, passed, failed, warnings, blocked }, summ
 }
 
 // Returns the exit code: 0 when the server passed, 1 for anything else.
-export async function run(env, { load = loadCertifier, print = console.log } = {}) {
-  let postSummary = true;
+export async function run(env, { load = loadCertifier, print: write = console.log } = {}) {
+  const token = env.MCP_CERTIFIER_TOKEN?.trim();
+  const githubToken = env["INPUT_GITHUB-TOKEN"]?.trim();
+  const secrets = [token, githubToken, ...privateParts(env.INPUT_URL?.trim())];
+  let hide = hider(secrets);
+  const print = (line) => write(hide(line));
+  // Used when the inputs are wrong. The comment still has to replace an old pass.
+  let inputs = { postSummary: true, commentOnPr: /^true$/i.test(env["INPUT_COMMENT-ON-PR"]?.trim()), githubToken };
+  let result = { score: 0, status: "error", passed: 0, failed: 0, warnings: 0, blocked: 0 };
+  let problem;
+  let render;
   try {
-    const inputs = readInputs(env);
-    postSummary = inputs.postSummary;
+    inputs = readInputs(env);
     const { certify, format } = await load(env.RUNNER_TEMP);
     // The log can quote the server, so the runner must not read commands from it.
     const resume = randomUUID();
@@ -148,20 +191,33 @@ export async function run(env, { load = loadCertifier, print = console.log } = {
     print(`::stop-commands::${resume}`);
     try {
       // Registering clients on every CI run would fill up the server, so that stays off.
-      report = await certify({ url: inputs.url, token: env.MCP_CERTIFIER_TOKEN || undefined, noRegister: true, log: print });
+      report = await certify({ url: inputs.url, token: token || undefined, noRegister: true, log: print });
+      // A redirect can lead to an address with other private parts.
+      hide = hider([...secrets, ...privateParts(report.endpoint)]);
       print(format(report));
     } finally {
       print(`::${resume}::`);
     }
-    const result = judge(report, inputs);
+    result = judge(report, inputs);
     print(`Score: ${result.score}/100`);
-    publish(env, result, postSummary && summarize(report, result));
-    if (result.status === "pass") return 0;
-    print(annotate(`MCP check failed: ${result.reasons.join(", ")}.`));
+    render = (short) => summarize(report, result, { short, hide });
+    if (result.status === "fail") problem = `MCP check failed: ${result.reasons.join(", ")}.`;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    print(annotate(`MCP check could not run: ${message}`));
-    publish(env, { score: 0, status: "error", passed: 0, failed: 0, warnings: 0, blocked: 0 }, postSummary && summarizeError(message));
+    problem = `MCP check could not run: ${message}`;
+    render = () => summarizeError(hide(message));
   }
+  publish(env, result, inputs.postSummary && render(false));
+  // The comment is an extra. When it fails, the result of the check still stands.
+  if (inputs.commentOnPr) {
+    try {
+      const done = await postComment(env, inputs.githubToken, render);
+      print(done === "none" ? "This run is not for a pull request, so there is no comment." : `Pull request comment ${done}.`);
+    } catch (e) {
+      print(annotate("warning", `Could not comment on the pull request: ${e.message}. The job needs "pull-requests: write", which GitHub does not give to pull requests from forks.`));
+    }
+  }
+  if (!problem) return 0;
+  print(annotate("error", problem));
   return 1;
 }
