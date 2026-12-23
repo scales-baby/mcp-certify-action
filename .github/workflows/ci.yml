@@ -34,6 +34,7 @@ jobs:
         uses: ./
         with:
           url: https://nest.scales.baby
+          directory-check: true
       - name: A server that does not answer fails
         id: bad
         continue-on-error: true
@@ -47,8 +48,8 @@ jobs:
           GOOD: ${{ toJSON(steps.good) }}
           BAD: ${{ toJSON(steps.bad) }}
         run: |
-          echo "$GOOD" | jq -e '.outcome == "success" and .outputs.status == "pass" and (.outputs.score | tonumber) >= 80 and (.outputs.passed | tonumber) > 0 and .outputs.failed == "0"'
-          echo "$BAD" | jq -e '.outcome == "failure" and .outputs.status == "fail" and .outputs.score == "0" and .outputs.failed == "1"'
+          echo "$GOOD" | jq -e '.outcome == "success" and .outputs.status == "pass" and (.outputs.score | tonumber) >= 80 and (.outputs.passed | tonumber) > 0 and .outputs.failed == "0" and .outputs["directory-ready"] == "true"'
+          echo "$BAD" | jq -e '.outcome == "failure" and .outputs.status == "fail" and .outputs.score == "0" and .outputs.failed == "1" and .outputs["directory-ready"] == "skipped"'
 
   comment:
     if: github.event_name == 'pull_request'
@@ -62,4 +63,5 @@ jobs:
       - uses: ./
         with:
           url: https://nest.scales.baby
+          directory-check: true
           comment-on-pr: true

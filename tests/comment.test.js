@@ -52,7 +52,7 @@ const report = (counts, more = {}) => ({
   ...more,
 });
 
-async function action(github, { result = report({ pass: 4 }), event = PULL_REQUEST, inputs = {}, env = {}, certify = async () => result } = {}) {
+async function action(github, { result = report({ pass: 4 }), event = PULL_REQUEST, inputs = {}, env = {}, certify = async () => result, directory } = {}) {
   const file = (name, text = "") => {
     const path = join(dir, `${name}-${++files}`);
     writeFileSync(path, text);
@@ -67,7 +67,10 @@ async function action(github, { result = report({ pass: 4 }), event = PULL_REQUE
     MCP_CERTIFIER_TOKEN: MCP_TOKEN, INPUT_URL: "https://mcp.example.com/mcp", "INPUT_COMMENT-ON-PR": "true", "INPUT_GITHUB-TOKEN": GITHUB_TOKEN,
     ...Object.fromEntries(Object.entries(inputs).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, v])), ...env,
   };
-  const code = await run(all, { load: async () => ({ certify, format: (r) => r.results.map((x) => x.detail).join("\n") }), print: (line) => log.push(line) });
+  const code = await run(all, { load: async () => ({
+    certify, format: (r) => r.results.map((x) => x.detail).join("\n"),
+    directoryCheck: async (endpoint) => ({ endpoint, directoryCheck: directory }), formatDirectory: (r) => [r.endpoint, ...r.directoryCheck.checks.map((x) => x.detail)].join("\n"),
+  }), print: (line) => log.push(line) });
   return { code, log: log.join("\n"), summary: readFileSync(summary, "utf8"), outputs: readFileSync(output, "utf8") };
 }
 
@@ -90,6 +93,29 @@ describe("pull request comment", () => {
     assert.match(body, /^<!-- mcp-certify-action:[0-9a-f]{16} -->\n## ✅ MCP check passed: 100\/100\n/);
     assert.ok(body.includes(summary));
     assert.ok(body.includes("[this run](https://github.com/acme/tides/actions/runs/42) for 0123456."));
+  });
+  const readiness = (status, detail = "why") => ({ ready: status === "pass", passed: status === "pass" ? 8 : 7, failed: status === "fail" ? 1 : 0, warnings: 0, blocked: 0, notApplicable: 0, checks: Array.from({ length: 8 }, (_, i) => ({ id: `c${i}`, title: `check ${i}`, status: i ? "pass" : status, detail, source: "https://example.com/rule" })) });
+  test("directory-check adds the readiness section, and later runs update it", async (t) => {
+    const github = await startGitHub(t);
+    const inputs = { "directory-check": "true" };
+    await action(github, { inputs, directory: readiness("fail") });
+    assert.match(github.comments[0].body, /### Directory readiness\n\n\*\*❌ Not ready\*\*: 7 passed, 1 failed, 0 warnings\.\n\n\| Result .+\n.+\n\| ❌ Fail \| check 0 \| why \[Rule\]/);
+    await action(github, { inputs, directory: readiness("pass") });
+    assert.equal(github.comments.length, 1);
+    assert.match(github.comments[0].body, /\*\*✅ Ready\*\*: 8 passed, 0 failed, 0 warnings\./);
+    assert.ok(!github.comments[0].body.includes("Not ready"));
+    await action(github, { directory: readiness("pass") });
+    assert.ok(!github.comments[0].body.includes("Directory readiness"));
+  });
+  test("a report too long for GitHub still says if the server is ready", async (t) => {
+    const github = await startGitHub(t);
+    const result = report({ fail: 60 });
+    for (const r of result.results) r.detail = "<".repeat(800);
+    await action(github, { result, inputs: { "directory-check": "true" }, directory: readiness("fail", "<".repeat(800)) });
+    const { body } = github.comments[0];
+    assert.ok(body.length < 65_536);
+    assert.match(body, /\*\*❌ Not ready\*\*: 7 passed, 1 failed, 0 warnings\./);
+    assert.match(body, /do not fit in a comment/);
   });
   test("later runs update that comment and add no more", async (t) => {
     const github = await startGitHub(t);
@@ -227,6 +253,32 @@ describe("secrets", () => {
     for (const text of [log, summary, outputs, github.comments[0].body]) clean(text);
     assert.ok(summary.includes("Server: https&#58;//mcp.example.com/s/&#42;&#42;&#42;/mcp?&#42;&#42;&#42;"));
     assert.ok(summary.includes("(https://nest.scales.baby/mcp-checker/)"));
+  });
+  test("the readiness section and its log show none, in every kind of result", async (t) => {
+    const github = await startGitHub(t);
+    const everything = [...secrets, address, `${MCP_TOKEN.slice(0, 20)}...`, "https://other.example/r/9A8b7C6d5E4f3G2h1J0k?session=redirsecret99"].join(" ");
+    const statuses = ["pass", "warn", "fail", "blocked", "na"];
+    const directory = { ready: false, passed: 1, failed: 1, warnings: 1, blocked: 1, notApplicable: 1, checks: statuses.map((status) => ({ id: status, title: `title ${everything}`, status, detail: `detail ${everything}`, source: "https://example.com/rule" })) };
+    const { log, summary, outputs } = await action(github, { result: report({ pass: 1 }, { endpoint: address }), inputs: { url: address, "directory-check": "true" }, directory });
+    const { body } = github.comments[0];
+    for (const text of [log, summary, outputs, body]) {
+      clean(text);
+      assert.doesNotMatch(text, /9A8b7C6d|J0k|redirsecret/);
+    }
+    // All five rows are there, so this did not pass by leaving them out.
+    for (const text of [summary, body]) assert.equal(text.match(/\| title &#42;/g).length, 5);
+    assert.match(log, /^detail \*\*\*/m);
+    assert.match(outputs, /^directory-ready=false$/m);
+  });
+  test("a readiness check that breaks shows none", async (t) => {
+    const github = await startGitHub(t);
+    const directory = { get ready() { return true; }, get checks() { throw new Error(`no answer from ${address} with ${MCP_TOKEN}`); } };
+    const { code, log, summary } = await action(github, { inputs: { url: address, "directory-check": "true" }, directory });
+    assert.equal(code, 1);
+    for (const text of [log, summary, github.comments[0].body]) {
+      clean(text);
+      assert.match(text, /could not run/);
+    }
   });
   test("the address a redirect leads to is hidden too", async (t) => {
     const github = await startGitHub(t);

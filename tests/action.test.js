@@ -17,6 +17,12 @@ const report = (counts, more = {}) => ({
   ...more,
 });
 
+// readiness({ pass: 7, fail: 1 }) is what the certifier's directory check returns for eight checks.
+const readiness = (counts, more = {}) => {
+  const n = (status) => counts[status] ?? 0;
+  return { ready: n("fail") + n("blocked") === 0, passed: n("pass"), failed: n("fail"), warnings: n("warn"), blocked: n("blocked"), notApplicable: n("na"), checks: report(counts).results.map((r) => ({ ...r, title: `ready ${r.title}` })), ...more };
+};
+
 const dir = mkdtempSync(join(tmpdir(), "mcp-certify-test-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 let runs = 0;
@@ -30,25 +36,30 @@ async function action(inputs, load) {
   return { code, log: log.join("\n"), summary: readFileSync(files.GITHUB_STEP_SUMMARY, "utf8"), outputs: Object.fromEntries(readFileSync(files.GITHUB_OUTPUT, "utf8").trim().split("\n").map((l) => l.split("="))) };
 }
 const fake = (result, seen = {}) => async () => ({ certify: async (options) => (Object.assign(seen, options), result), format: () => "report text" });
+const fakeWith = (directory, { result = report({ pass: 4 }), seen = [] } = {}) => async () => ({
+  ...(await fake(result)()),
+  directoryCheck: async (...args) => (seen.push(args), { endpoint: args[0], directoryCheck: directory }),
+  formatDirectory: () => "readiness text",
+});
 
 describe("inputs", () => {
   const read = (inputs) => readInputs(Object.fromEntries(Object.entries({ url: "https://a.example/mcp", ...inputs }).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, v])));
 
-  test("defaults", () => assert.deepEqual(read({}), { url: "https://a.example/mcp", failOnWarn: false, minScore: 80, postSummary: true, commentOnPr: false, githubToken: "" }));
+  test("defaults", () => assert.deepEqual(read({}), { url: "https://a.example/mcp", failOnWarn: false, minScore: 80, directoryCheck: false, postSummary: true, commentOnPr: false, githubToken: "" }));
   test("defaults match action.yml", () => {
     const yml = readFileSync(new URL("../action.yml", import.meta.url), "utf8");
     const declared = Object.fromEntries([...yml.matchAll(/^ {2}([a-z-]+):\n {4}description: .+\n {4}default: "?(.+?)"?$/gm)].map((m) => [m[1], m[2]]));
-    assert.deepEqual(declared, { "fail-on-warn": "false", "min-score": "80", "post-summary": "true", "comment-on-pr": "false", "github-token": "${{ github.token }}" });
-    assert.deepEqual(yml.slice(yml.indexOf("\noutputs:"), yml.indexOf("\nruns:")).match(/^ {2}[a-z]+(?=:$)/gm).map((n) => n.trim()), ["score", "status", "passed", "failed", "warnings", "blocked"]);
+    assert.deepEqual(declared, { "fail-on-warn": "false", "min-score": "80", "directory-check": "false", "post-summary": "true", "comment-on-pr": "false", "github-token": "${{ github.token }}" });
+    assert.deepEqual(yml.slice(yml.indexOf("\noutputs:"), yml.indexOf("\nruns:")).match(/^ {2}[a-z-]+(?=:$)/gm).map((n) => n.trim()), ["score", "status", "passed", "failed", "warnings", "blocked", "directory-ready"]);
     assert.ok(existsSync(new URL(`../${yml.match(/^ {2}main: (.+)$/m)[1]}`, import.meta.url)));
     assert.deepEqual(read({ ...declared, "github-token": "" }), read({}));
   });
   test("values are trimmed and true or false can be any case", () =>
-    assert.deepEqual(read({ url: " https://b.example/mcp ", "fail-on-warn": "TRUE", "min-score": " 95 ", "post-summary": "False", "comment-on-pr": "True", "github-token": " t " }), { url: "https://b.example/mcp", failOnWarn: true, minScore: 95, postSummary: false, commentOnPr: true, githubToken: "t" }));
-  test("empty values use the defaults", () => assert.deepEqual(read({ "fail-on-warn": "", "min-score": "", "post-summary": "", "comment-on-pr": "" }), read({})));
+    assert.deepEqual(read({ url: " https://b.example/mcp ", "fail-on-warn": "TRUE", "min-score": " 95 ", "directory-check": " True ", "post-summary": "False", "comment-on-pr": "True", "github-token": " t " }), { url: "https://b.example/mcp", failOnWarn: true, minScore: 95, directoryCheck: true, postSummary: false, commentOnPr: true, githubToken: "t" }));
+  test("empty values use the defaults", () => assert.deepEqual(read({ "fail-on-warn": "", "min-score": "", "directory-check": "", "post-summary": "", "comment-on-pr": "" }), read({})));
   test("a missing url is refused", () => assert.throws(() => read({ url: "  " }), /url is required/));
   for (const bad of ["101", "-1", "80.5", "eighty", "1e1"]) test(`min-score ${bad} is refused`, () => assert.throws(() => read({ "min-score": bad }), /whole number from 0 to 100/));
-  for (const name of ["fail-on-warn", "post-summary", "comment-on-pr"]) test(`${name} yes is refused`, () => assert.throws(() => read({ [name]: "yes" }), new RegExp(`${name} must be true or false`)));
+  for (const name of ["fail-on-warn", "directory-check", "post-summary", "comment-on-pr"]) test(`${name} yes is refused`, () => assert.throws(() => read({ [name]: "yes" }), new RegExp(`${name} must be true or false`)));
 });
 
 describe("score and result", () => {
@@ -161,6 +172,56 @@ describe("job summary", () => {
   });
 });
 
+describe("directory readiness in the report", () => {
+  const show = (directory, options) => {
+    const r = report({ pass: 4 });
+    return summarize(r, judge(r, LENIENT), { directory, ...options });
+  };
+  const section = (text) => text.slice(text.indexOf("### Directory readiness"), text.indexOf("<details><summary>4 other checks passed"));
+  const problems = (text) => section(text).split("<details>")[0].split("\n").filter((l) => /^\| (❌|⚠️|✅|➖)/u.test(l));
+
+  test("it is left out unless it ran", () => assert.ok(!show(undefined).includes("Directory readiness")));
+  test("ready shows the counts, the warning and the folded passes", () => {
+    const text = section(show(readiness({ pass: 7, warn: 1 })));
+    assert.match(text, /^### Directory readiness\n\n\*\*✅ Ready\*\*: 7 passed, 0 failed, 1 warning\.\n\n\| Result \| Check \| Details \|\n/);
+    assert.deepEqual(problems(text), [`| ⚠️ Warn | ready warn 0 | warn detail [Rule](${SOURCE}) |`]);
+    assert.ok(text.includes("<details><summary>7 readiness checks passed</summary>\n\n| Result |"));
+    assert.ok(text.includes("Anthropic makes the final call. [What it means](https://github.com/scales-baby/mcp-certify-action#check-directory-readiness)"));
+    assert.ok(!text.includes("Not ready") && !text.includes("not proven"));
+  });
+  test("not ready lists failures first, each with its rule", () => {
+    const text = show(readiness({ warn: 1, pass: 5, fail: 2 }));
+    assert.ok(text.includes("\n**❌ Not ready**: 5 passed, 2 failed, 1 warning.\n"));
+    assert.ok(!text.includes("✅ Ready"));
+    assert.deepEqual(problems(text), [`| ❌ Fail | ready fail 0 | fail detail [Rule](${SOURCE}) |`, `| ❌ Fail | ready fail 1 | fail detail [Rule](${SOURCE}) |`, `| ⚠️ Warn | ready warn 0 | warn detail [Rule](${SOURCE}) |`]);
+  });
+  test("a check that could not run means not ready, and says so", () => {
+    const text = show(readiness({ pass: 7, blocked: 1 }));
+    assert.ok(text.includes("**❌ Not ready**: 7 passed, 0 failed, 0 warnings.\n1 check could not run, so this server is not proven ready."));
+    assert.deepEqual(problems(text), [`| ➖ Not run | ready blocked 0 | blocked detail [Rule](${SOURCE}) |`]);
+  });
+  test("checks a server with no sign-in does not need are not problems", () => {
+    const text = show(readiness({ pass: 2, na: 6 }));
+    assert.ok(text.includes("**✅ Ready**: 2 passed"));
+    assert.deepEqual(problems(text), []);
+    assert.ok(text.includes("<summary>8 readiness checks passed or not needed</summary>"));
+  });
+  test("the short report keeps the answer and the counts without the tables", () => {
+    const text = show(readiness({ pass: 6, fail: 2 }), { short: true });
+    assert.ok(text.includes("**❌ Not ready**: 6 passed, 2 failed, 0 warnings."));
+    assert.ok(!text.includes("| ready ") && !text.includes("<details>"));
+  });
+  test("text from the server cannot add links, HTML, mentions or table cells", () => {
+    const directory = readiness({ fail: 1 });
+    directory.checks[0].detail = "a | b\n| x | <img src=x> [click](https://bad.example) `code` @someone";
+    const [row, ...rest] = problems(show(directory));
+    assert.deepEqual(rest, []);
+    assert.equal(row.split("|").length, 5);
+    assert.doesNotMatch(row.replace(`[Rule](${SOURCE})`, "").replace(/&#\d+;/g, ""), /[<>[\]`@]|https:\/\//);
+  });
+  test("its link leads to a heading in the README", () => assert.match(readFileSync(new URL("../README.md", import.meta.url), "utf8"), /^## Check directory readiness$/m));
+});
+
 describe("checker link", () => {
   const PLAIN = "https://nest.scales.baby/mcp-checker/";
   for (const endpoint of ["https://mcp.example.com/mcp", "https://mcp.example.com", "https://mcp.example.com/a)b(c", "https://mcp.example.com/it's*!~", "https://mcp.example.com/%E2%82%AC/a%20b", "https://mcp.example.com:8443/my-long-server-name-2026/mcp"])
@@ -184,7 +245,7 @@ describe("run", () => {
   test("a pass exits 0 and sets every output", async () => {
     const { code, outputs, log } = await action({ url: "https://a.example/mcp" }, fake(report({ pass: 9, warn: 1, blocked: 4 })));
     assert.equal(code, 0);
-    assert.deepEqual(outputs, { score: "95", status: "pass", passed: "9", failed: "0", warnings: "1", blocked: "4" });
+    assert.deepEqual(outputs, { score: "95", status: "pass", passed: "9", failed: "0", warnings: "1", blocked: "4", "directory-ready": "skipped" });
     assert.ok(!log.includes("::error"));
   });
   test("a score below min-score exits 1 with an annotation", async () => {
@@ -215,6 +276,49 @@ describe("run", () => {
     assert.match(log, /::[0-9a-f-]{36}::\n::error title=MCP check::MCP check could not run: 50%25 done%0Athen it broke$/);
     assert.match(summary, /^## ❌ MCP check could not run\n\n50% done then it broke\n/);
   });
+  test("the readiness check is off by default and never called", async () => {
+    const seen = [];
+    const { outputs, log, summary } = await action({ url: "https://a.example/mcp" }, fakeWith(readiness({ pass: 8 }), { seen }));
+    assert.deepEqual(seen, []);
+    assert.equal(outputs["directory-ready"], "skipped");
+    assert.ok(!log.includes("readiness text") && !summary.includes("Directory readiness"));
+  });
+  test("ready sets directory-ready to true", async () => {
+    const { code, outputs, summary } = await action({ url: "https://a.example/mcp", "directory-check": "true" }, fakeWith(readiness({ pass: 7, warn: 1 })));
+    assert.deepEqual([code, outputs["directory-ready"]], [0, "true"]);
+    assert.ok(summary.includes("**✅ Ready**: 7 passed, 0 failed, 1 warning."));
+  });
+  for (const [why, counts] of [["a failure", { pass: 7, fail: 1 }], ["a check that could not run", { pass: 7, blocked: 1 }]])
+    test(`${why} sets directory-ready to false and leaves the score and the job alone`, async () => {
+      const { code, outputs, log } = await action({ url: "https://a.example/mcp", "directory-check": "true", "fail-on-warn": "true", "min-score": "100" }, fakeWith(readiness(counts)));
+      assert.equal(code, 0);
+      assert.deepEqual(outputs, { score: "100", status: "pass", passed: "4", failed: "0", warnings: "0", blocked: "0", "directory-ready": "false" });
+      assert.ok(!log.includes("::error"));
+    });
+  test("ready does not rescue a failed check", async () => {
+    const { code, outputs } = await action({ url: "https://a.example/mcp", "directory-check": "true" }, fakeWith(readiness({ pass: 8 }), { result: report({ pass: 9, fail: 1 }) }));
+    assert.deepEqual([code, outputs.status, outputs["directory-ready"]], [1, "fail", "true"]);
+  });
+  test("the readiness check gets the address that answered, and never the token", async () => {
+    const seen = [];
+    await action({ url: "https://mcp.example.com", "directory-check": "true", MCP_CERTIFIER_TOKEN: "test-value" }, fakeWith(readiness({ pass: 8 }), { seen }));
+    assert.deepEqual(seen, [["https://mcp.example.com/mcp"]]);
+  });
+  test("the runner reads no commands while the readiness report prints", async () => {
+    const { log } = await action({ url: "https://a.example/mcp", "directory-check": "true" }, fakeWith(readiness({ pass: 8 })));
+    const [, key] = log.match(/^::stop-commands::([0-9a-f-]{36})\n/m);
+    assert.ok(log.includes(`report text\n\nreadiness text\n::${key}::\n`));
+  });
+  test("post-summary false still sets directory-ready", async () => {
+    const { outputs, summary } = await action({ url: "https://a.example/mcp", "directory-check": "true", "post-summary": "false" }, fakeWith(readiness({ pass: 8 })));
+    assert.deepEqual([outputs["directory-ready"], summary], ["true", ""]);
+  });
+  test("a readiness check that breaks is an error, never ready", async () => {
+    const load = async () => ({ ...(await fakeWith()()), directoryCheck: async () => { throw new Error("it broke"); } });
+    const { code, outputs, log } = await action({ url: "https://a.example/mcp", "directory-check": "true" }, load);
+    assert.deepEqual([code, outputs.status, outputs["directory-ready"]], [1, "error", "skipped"]);
+    assert.match(log, /::[0-9a-f-]{36}::\n::error title=MCP check::MCP check could not run: it broke$/);
+  });
   test("bad inputs stop before anything is downloaded", async () => {
     const { code, outputs } = await action({ url: "" }, () => assert.fail("downloaded"));
     assert.deepEqual([code, outputs.status], [1, "error"]);
@@ -223,8 +327,8 @@ describe("run", () => {
 
 test("a changed download is refused", () => assert.throws(() => verify(Buffer.from("something else")), /does not match its pinned SHA-256/));
 
-// undefined is the pinned release. The report has to work with the one before it too.
-for (const release of [undefined, { version: "1.0.0", sha256: "495f7de7dd84e76c0850708e9095c059c056adf3b3477115120dafcec91950ce" }]) describe(`with the real certifier, ${release?.version ?? "as pinned"}`, () => {
+// undefined is the pinned release. The report has to work with the ones before it too.
+for (const release of [undefined, { version: "1.1.0", sha256: "a72f0db9febc32e38c0f2bff010c3302d04a534a1e8c65588098586aca49c243" }, { version: "1.0.0", sha256: "495f7de7dd84e76c0850708e9095c059c056adf3b3477115120dafcec91950ce" }]) describe(`with the real certifier, ${release?.version ?? "as pinned"}`, () => {
   let certifier;
   const load = async () => certifier;
   before(async () => (certifier = await loadCertifier(undefined, release)));
@@ -234,7 +338,7 @@ for (const release of [undefined, { version: "1.0.0", sha256: "495f7de7dd84e76c0
     return action({ url: server.url, ...inputs }, load);
   };
 
-  test("the version is the one asked for", () => release ? assert.equal(certifier.VERSION, release.version) : assert.equal(certifier.VERSION, "1.1.0"));
+  test("the version is the one asked for", () => release ? assert.equal(certifier.VERSION, release.version) : assert.equal(certifier.VERSION, "1.2.0"));
   test("a server with sign-in gets an OAuth discovery table", async (t) => {
     const { summary } = await against(t, undefined, {}, {});
     const section = summary.slice(summary.indexOf("### OAuth discovery"), summary.indexOf("<details>"));
@@ -250,7 +354,7 @@ for (const release of [undefined, { version: "1.0.0", sha256: "495f7de7dd84e76c0
   test("a good server scores 100", async (t) => {
     const { code, outputs } = await against(t, undefined, { "fail-on-warn": "true", "min-score": "100" });
     assert.equal(code, 0);
-    assert.deepEqual({ ...outputs, passed: Number(outputs.passed) > 30 }, { score: "100", status: "pass", passed: true, failed: "0", warnings: "0", blocked: "0" });
+    assert.deepEqual({ ...outputs, passed: Number(outputs.passed) > 30 }, { score: "100", status: "pass", passed: true, failed: "0", warnings: "0", blocked: "0", "directory-ready": "skipped" });
   });
   test("a tool with no title fails, though the score is above min-score", async (t) => {
     const { code, outputs, summary } = await against(t, (tool) => delete tool.title);
@@ -275,6 +379,54 @@ for (const release of [undefined, { version: "1.0.0", sha256: "495f7de7dd84e76c0
     const { code, outputs, summary } = await action({ url: "http://mcp.example.com/mcp" }, load);
     assert.deepEqual([code, outputs.status], [1, "error"]);
     assert.match(summary, /must be a full https address/);
+  });
+
+  // Older releases have no readiness check.
+  if (release) return;
+  const ready = async (t, oauth, inputs) => {
+    const { summary, ...rest } = await against(t, undefined, { "directory-check": "true", ...inputs }, oauth);
+    const section = summary.slice(summary.indexOf("### Directory readiness"), summary.indexOf("### OAuth discovery"));
+    return { ...rest, section, failed: [...section.matchAll(/^\| ❌ Fail \| (.+?) \|/gm)].map((m) => m[1]) };
+  };
+  const LOCAL = "The server uses HTTPS";
+  test("directory-check: only the local address keeps a good server from being ready", async (t) => {
+    const { outputs, section, failed, log } = await ready(t, {});
+    assert.equal(outputs["directory-ready"], "false");
+    assert.deepEqual(failed, [LOCAL]);
+    assert.ok(section.includes("**❌ Not ready**: 6 passed, 1 failed, 1 warning."));
+    assert.match(section, /^\| ⚠️ Warn \| Metadata links to a privacy policy and documentation \|/m);
+    assert.match(log, /^6 passed, 1 failed, 1 warning, 0 blocked, 0 not applicable\nNOT READY\./m);
+  });
+  test("directory-check: a server with no sign-in does not need the sign-in checks", async (t) => {
+    const { code, outputs, section, failed } = await ready(t);
+    assert.deepEqual([code, outputs.score, outputs["directory-ready"]], [0, "100", "false"]);
+    assert.deepEqual(failed, [LOCAL]);
+    assert.equal(section.match(/^\| ➖ Not needed \|/gm).length, 6);
+  });
+  test("directory-check: a bare host is judged at the address that answers", async (t) => {
+    const server = await startServer({ oauth: {} });
+    t.after(server.close);
+    const { log } = await action({ url: new URL(server.url).origin, "directory-check": "true" }, load);
+    assert.ok(log.includes(`readiness, signed out: ${server.url}\n`));
+    assert.match(log, /^6 passed, 1 failed, 1 warning, 0 blocked/m);
+  });
+  test("directory-check: the policy warning goes away when the links are there", async (t) => {
+    const { section } = await ready(t, { op_policy_uri: "https://tides.example/privacy", service_documentation: "https://tides.example/docs" });
+    assert.ok(section.includes("7 passed, 1 failed, 0 warnings."));
+  });
+  for (const [fault, oauth, title] of [
+    ["no PKCE S256", { code_challenge_methods_supported: ["plain"] }, "Metadata offers PKCE S256"],
+    ["no refresh_token grant", { grant_types_supported: ["authorization_code"] }, "Metadata offers the refresh&#95;token grant"],
+    ["no way to register", { registration_endpoint: undefined }, "Metadata offers a way for Claude to register"],
+    ["the wrong issuer", { issuer: "https://other.example" }, "Authorization server metadata is complete"],
+  ])
+    test(`directory-check: a planted fault is caught: ${fault}`, async (t) => assert.deepEqual((await ready(t, oauth)).failed, [LOCAL, title]));
+  test("directory-check: a server that does not answer is not ready", async () => {
+    const server = await startServer();
+    server.close();
+    const { code, outputs, summary } = await action({ url: server.url, "directory-check": "true" }, load);
+    assert.deepEqual([code, outputs["directory-ready"]], [1, "false"]);
+    assert.ok(summary.includes("7 checks could not run, so this server is not proven ready."));
   });
 });
 

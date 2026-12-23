@@ -24,6 +24,8 @@ The job fails if any check fails. The job summary shows:
 - a badge you can copy into your README
 - a link that opens your server in the [free Nest checker](https://nest.scales.baby/mcp-checker/)
 
+To see if your server is ready to submit, [turn on `directory-check`](#check-directory-readiness).
+
 You can also get the same report [as a comment on the pull request](#comment-on-the-pull-request).
 
 To debug one server without CI, use the [free checker in your browser](https://nest.scales.baby/mcp-checker/). It runs a shorter set of checks, so its score can differ.
@@ -35,6 +37,7 @@ To debug one server without CI, use the [free checker in your browser](https://n
 | `url` | required | Your remote MCP server |
 | `fail-on-warn` | `false` | Also fails the job on warnings |
 | `min-score` | `80` | Fails the job when the score is below this number, from 0 to 100 |
+| `directory-check` | `false` | Also checks if your server is [ready for the Connectors Directory](#check-directory-readiness) |
 | `post-summary` | `true` | Writes the results and a README badge to the job summary |
 | `comment-on-pr` | `false` | Keeps one comment with the results on the pull request |
 | `github-token` | the job's own token | Used only for that comment |
@@ -49,8 +52,47 @@ To debug one server without CI, use the [free checker in your browser](https://n
 | `failed` | Checks that failed |
 | `warnings` | Checks with a warning |
 | `blocked` | Checks that could not run, for example because they need sign-in |
+| `directory-ready` | `true` or `false` with `directory-check` on. `skipped` when it is off or the check could not run |
 
 A failed check always fails the job, even when the score is above `min-score`. To see results without failing the job, add `continue-on-error: true` to the step.
+
+## Check directory readiness
+
+Set `directory-check: true` to find out if your server is ready to submit to the [Anthropic Connectors Directory](https://claude.com/docs/connectors/directory):
+
+```yaml
+      - uses: scales-baby/mcp-certify-action@v1
+        id: mcp
+        with:
+          url: https://your-mcp.example.com/mcp
+          directory-check: true
+```
+
+The job summary, and the pull request comment if you use it, get a **Directory readiness** section. It says Ready or Not ready, counts what passed, failed or needs a look, and links each problem to the rule behind it.
+
+It runs eight signed-out checks:
+
+- HTTPS on a public address
+- a 401 that points to your sign-in metadata
+- protected resource metadata that names your exact address
+- complete authorization server metadata
+- PKCE `S256`
+- the `refresh_token` grant
+- a way for Claude to register
+- links to a privacy policy and documentation, which only give a warning when they are missing
+
+A server with no sign-in can be ready too. A server on `localhost` never is, because the directory needs a public address. If a check could not run, the server counts as not ready.
+
+This section never changes the score or fails the job, even with `fail-on-warn` on. To stop the job when the server is not ready, add a step after it:
+
+```yaml
+      - if: steps.mcp.outputs.directory-ready != 'true'
+        run: exit 1
+```
+
+It is stricter than the main check in places. For example, a missing `refresh_token` grant is a failure here and a warning there. [See what each check means](https://github.com/scales-baby/mcp-connector-certifier#check-directory-readiness).
+
+Ready means ready for the full check, which also covers your tools and sign-in. Anthropic makes the final call.
 
 ## Comment on the pull request
 
@@ -154,13 +196,14 @@ It keeps that score until you change it. The next one follows your latest run on
 
 - It sends signed-out requests, broken requests and made-up tokens.
 - It calls tools marked `readOnlyHint: true` when they are open to everyone or you give it a token. It never calls a tool that is not marked read-only.
+- With `directory-check` on, it also sends one or two signed-out requests and reads your public metadata. That part never uses your token or calls a tool.
 - It never registers OAuth clients, so CI runs do not fill up your server. The checks that need that show as "could not run".
 
 Only run it against servers you are allowed to test.
 
 ## How it works
 
-The action has no dependencies and no build step. It downloads [mcp-connector-certifier](https://github.com/scales-baby/mcp-connector-certifier) v1.1.0 from its GitHub release, stops if the file does not match a pinned SHA-256, then runs it. There is no telemetry.
+The action has no dependencies and no build step. It downloads [mcp-connector-certifier](https://github.com/scales-baby/mcp-connector-certifier) v1.2.0 from its GitHub release, stops if the file does not match a pinned SHA-256, then runs it. There is no telemetry.
 
 The badge image loads from `nest.scales.baby` and sends only the score. The checker link holds your server's address, which reaches Nest when someone opens it.
 

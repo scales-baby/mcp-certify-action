@@ -8,7 +8,7 @@ import { postComment } from "./comment.js";
 import { hider, privateParts } from "./private.js";
 
 const CERTIFIER = "https://github.com/scales-baby/mcp-connector-certifier";
-const RELEASE = { version: "1.1.0", sha256: "a72f0db9febc32e38c0f2bff010c3302d04a534a1e8c65588098586aca49c243" };
+const RELEASE = { version: "1.2.0", sha256: "22191a512b9cb4aabda3c96bdd222ab6f9af00372689ed832f6210fb8a32838c" };
 const NEST = "https://nest.scales.baby";
 const CHECKER = `${NEST}/mcp-checker/`;
 const README = "https://github.com/scales-baby/mcp-certify-action";
@@ -30,6 +30,7 @@ export function readInputs(env) {
     url,
     failOnWarn: flag("fail-on-warn", "false"),
     minScore: Number(minScore),
+    directoryCheck: flag("directory-check", "false"),
     postSummary: flag("post-summary", "true"),
     commentOnPr: flag("comment-on-pr", "false"),
     githubToken: get("github-token"),
@@ -115,8 +116,22 @@ const table = (results) => [
 ];
 const folded = (title, lines) => ["", `<details><summary>${title}</summary>`, "", ...lines, "", "</details>"];
 
+function readiness({ ready, passed, failed, warnings, blocked, checks }, { short, hide }) {
+  const results = checks.map((c) => ({ ...c, title: hide(c.title), detail: hide(c.detail) }));
+  const fine = results.filter((r) => r.status === "pass" || r.status === "na");
+  const problems = ["fail", "warn", "blocked"].flatMap((status) => results.filter((r) => r.status === status));
+  const lines = ["", "### Directory readiness", "", `**${ready ? "✅ Ready" : "❌ Not ready"}**: ${passed} passed, ${failed} failed, ${count(warnings, "warning")}.`];
+  if (blocked) lines.push(`${count(blocked, "check")} could not run, so this server is not proven ready.`);
+  if (!short) {
+    if (problems.length) lines.push("", ...table(problems));
+    if (fine.length) lines.push(...folded(`${count(fine.length, "readiness check")} passed${fine.some((r) => r.status === "na") ? " or not needed" : ""}`, table(fine)));
+  }
+  lines.push("", `This is a quick signed-out check. It does not cover your tools or change the score. Anthropic makes the final call. [What it means](${README}#check-directory-readiness)`);
+  return lines;
+}
+
 // Text is hidden before it is escaped, because escaping changes how a secret looks.
-export function summarize(report, result, { short = false, hide = hider(privateParts(report.endpoint)) } = {}) {
+export function summarize(report, result, { short = false, hide = hider(privateParts(report.endpoint)), directory } = {}) {
   // The certifier names its own command line option here, which this action always sets.
   const detail = (r) => hide(r.detail).replace("Skipped because of --no-register", "This action never registers OAuth clients.");
   const results = report.results.map((r) => ({ ...r, title: hide(r.title), detail: detail(r) }));
@@ -126,6 +141,7 @@ export function summarize(report, result, { short = false, hide = hider(privateP
   lines.push(`${result.passed} passed, ${result.failed} failed, ${count(result.warnings, "warning")}.`);
   if (result.blocked) lines.push(`${count(result.blocked, "check")} could not run and ${result.blocked === 1 ? "is" : "are"} not in the score.`);
   lines.push("", `**[Open this server in the free Nest checker](${link})**`);
+  if (directory) lines.push(...readiness(directory, { short, hide }));
 
   const discovery = results.filter((r) => DISCOVERY.includes(r.id));
   if (discovery.length) {
@@ -164,8 +180,8 @@ const summarizeError = (message) => `## ❌ MCP check could not run\n\n${plain(m
 
 const annotate = (level, message) => `::${level} title=MCP check::${message.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`;
 
-function publish(env, { score, status, passed, failed, warnings, blocked }, summary) {
-  const outputs = { score, status, passed, failed, warnings, blocked };
+function publish(env, { score, status, passed, failed, warnings, blocked }, directory, summary) {
+  const outputs = { score, status, passed, failed, warnings, blocked, "directory-ready": directory ? directory.ready === true : "skipped" };
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, Object.entries(outputs).map(([name, value]) => `${name}=${value}\n`).join(""));
   if (env.GITHUB_STEP_SUMMARY && summary) appendFileSync(env.GITHUB_STEP_SUMMARY, summary);
 }
@@ -180,11 +196,12 @@ export async function run(env, { load = loadCertifier, print: write = console.lo
   // Used when the inputs are wrong. The comment still has to replace an old pass.
   let inputs = { postSummary: true, commentOnPr: /^true$/i.test(env["INPUT_COMMENT-ON-PR"]?.trim()), githubToken };
   let result = { score: 0, status: "error", passed: 0, failed: 0, warnings: 0, blocked: 0 };
+  let directory;
   let problem;
   let render;
   try {
     inputs = readInputs(env);
-    const { certify, format } = await load(env.RUNNER_TEMP);
+    const { certify, format, directoryCheck, formatDirectory } = await load(env.RUNNER_TEMP);
     // The log can quote the server, so the runner must not read commands from it.
     const resume = randomUUID();
     let report;
@@ -195,19 +212,26 @@ export async function run(env, { load = loadCertifier, print: write = console.lo
       // A redirect can lead to an address with other private parts.
       hide = hider([...secrets, ...privateParts(report.endpoint)]);
       print(format(report));
+      if (inputs.directoryCheck) {
+        // The same as --directory-check on the command line, which never sees the token. It judges one
+        // exact address, so it gets the one that answered: "url" can be a bare host or redirect.
+        const readyReport = await directoryCheck(report.endpoint);
+        print(`\n${formatDirectory(readyReport)}`);
+        directory = readyReport.directoryCheck;
+      }
     } finally {
       print(`::${resume}::`);
     }
     result = judge(report, inputs);
     print(`Score: ${result.score}/100`);
-    render = (short) => summarize(report, result, { short, hide });
+    render = (short) => summarize(report, result, { short, hide, directory });
     if (result.status === "fail") problem = `MCP check failed: ${result.reasons.join(", ")}.`;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     problem = `MCP check could not run: ${message}`;
     render = () => summarizeError(hide(message));
   }
-  publish(env, result, inputs.postSummary && render(false));
+  publish(env, result, directory, inputs.postSummary && render(false));
   // The comment is an extra. When it fails, the result of the check still stands.
   if (inputs.commentOnPr) {
     try {

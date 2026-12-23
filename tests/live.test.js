@@ -12,17 +12,20 @@ test("https://nest.scales.baby passes", (t) => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const [output, summary] = ["output", "summary"].map((name) => join(dir, name));
   const result = spawnSync(process.execPath, [fileURLToPath(new URL("../src/index.js", import.meta.url))], {
-    env: { ...process.env, INPUT_URL: "https://nest.scales.baby", "INPUT_FAIL-ON-WARN": "true", "INPUT_MIN-SCORE": "100", MCP_CERTIFIER_TOKEN: "", GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+    env: { ...process.env, INPUT_URL: "https://nest.scales.baby", "INPUT_FAIL-ON-WARN": "true", "INPUT_MIN-SCORE": "100", "INPUT_DIRECTORY-CHECK": "true", MCP_CERTIFIER_TOKEN: "", GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
     encoding: "utf8",
   });
   const outputs = Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map((l) => l.split("=")));
   t.diagnostic(JSON.stringify(outputs));
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual([outputs.score, outputs.status, outputs.failed, outputs.warnings], ["100", "pass", "0", "0"]);
+  assert.deepEqual([outputs.score, outputs.status, outputs.failed, outputs.warnings, outputs["directory-ready"]], ["100", "pass", "0", "0", "true"]);
   // The counts have to match what the certifier itself printed.
   const [, passed, blocked] = result.stdout.match(/^(\d+) passed, 0 failed, 0 warnings, (\d+) blocked/m);
   assert.deepEqual([outputs.passed, outputs.blocked], [passed, blocked]);
-  const table = readFileSync(summary, "utf8");
+  const whole = readFileSync(summary, "utf8");
+  const [start, end] = ["### Directory readiness", "### OAuth discovery"].map((heading) => whole.indexOf(heading));
+  assert.match(whole.slice(start, end), /^### Directory readiness\n\n\*\*✅ Ready\*\*: \d passed, 0 failed, /);
+  const table = whole.slice(0, start) + whole.slice(end);
   assert.equal(table.match(/^\| ✅ Pass \|/gm).length, Number(passed));
   assert.ok(table.includes("### OAuth discovery\n\n| Result |"));
   assert.ok(table.includes("```markdown\n[![Nest MCP Checker: 100/100](https://nest.scales.baby/api/mcp-badge?score=100)](https://nest.scales.baby/mcp-checker/?url=https%3A%2F%2Fnest.scales.baby%2Fmcp)\n```"));
