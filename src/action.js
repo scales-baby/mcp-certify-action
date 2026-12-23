@@ -80,7 +80,7 @@ export function judge(report, { failOnWarn, minScore }) {
 
 // ---------- job summary ----------
 
-// Details can quote the server. Entities keep that text from becoming links, images, HTML or new table cells.
+// Details can quote the server. Entities keep that text from turning into Markdown or HTML.
 const plain = (text) =>
   String(text)
     .replace(/\s+/g, " ")
