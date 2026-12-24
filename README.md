@@ -30,6 +30,14 @@ You can also get the same report [as a comment on the pull request](#comment-on-
 
 To debug one server without CI, use the [free checker in your browser](https://nest.scales.baby/mcp-checker/). It runs a shorter set of checks, so its score can differ.
 
+## See it in production
+
+We built this while shipping [Nest](https://nest.scales.baby), which is live in the Claude Connectors Directory as a [Community connector](https://claude.com/docs/connectors/verification#community). Nest keeps your weekly goals, focus and promises where your AI apps can use them. This repo's [CI](https://github.com/scales-baby/mcp-certify-action/actions/workflows/ci.yml) runs the action against Nest on every push.
+
+- **Compare OAuth readiness.** The [leaderboard](https://nest.scales.baby/mcp-leaderboard/) shows how 30 public servers did, Nest included, with a link to re-test each one live.
+- **Move a task between apps.** [nest-cli v1.2.1](https://github.com/scales-baby/nest-cli) has [`nest handoff`](https://github.com/scales-baby/nest-cli#hand-a-task-to-another-app), which writes the prompts to carry a task between Claude, Cursor, Codex and ChatGPT.
+- **Start a new server.** [remote-mcp-oauth-starter](https://github.com/scales-baby/remote-mcp-oauth-starter) is a template with OAuth done and this action already set up.
+
 ## Inputs
 
 | Input | Default | What it does |
@@ -93,6 +101,8 @@ This section never changes the score or fails the job, even with `fail-on-warn` 
 It is stricter than the main check in places. For example, a missing `refresh_token` grant is a failure here and a warning there. [See what each check means](https://github.com/scales-baby/mcp-connector-certifier#check-directory-readiness).
 
 Ready means ready for the full check, which also covers your tools and sign-in. Anthropic makes the final call.
+
+Passing is not required for a directory listing. We ran the same check on 30 public servers on 24 December 2026, and 21 came back ready. Asana, Box, ClickUp and Slack came back not ready, and the directory already listed them. The results are in [mcp-oauth-benchmark](https://github.com/scales-baby/mcp-oauth-benchmark) v1.1.0.
 
 ## Comment on the pull request
 
@@ -207,7 +217,7 @@ The action has no dependencies and no build step. It downloads [mcp-connector-ce
 
 The badge image loads from `nest.scales.baby` and sends only the score. The checker link holds your server's address, which reaches Nest when someone opens it.
 
-`@v1` moves with each 1.x release. For a version that never changes, pin a full commit SHA.
+`@v1` moves with each 1.x release, and is now v1.2.0. For a version that never changes, pin a full commit SHA.
 
 A pass is not approval. Anthropic makes the final call.
 
@@ -223,5 +233,3 @@ npm run test:live
 ## License
 
 [MIT](LICENSE). This is an independent project, not made or endorsed by Anthropic.
-
-Built while shipping [Nest](https://nest.scales.baby), a zero-install personal OS for Claude.
